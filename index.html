@@ -10,9 +10,17 @@
     <div id="login-container">
         <button id="login-button">Log in with Spotify</button>
         <button id="logout-button">Log out</button>
+    <button id="load-playlists-button">Load my playlists</button>
+    <button id="create-from-top-button">Create playlist from my top tracks</button>
         <div id="status" aria-live="polite" style="margin-top:10px;"></div>
+
+        <section id="playlists-section" style="margin-top:16px;">
+            <h2 id="playlists-title" style="display:none;">Your Playlists</h2>
+            <div id="playlists-container"></div>
+        </section>
     </div>
 
     <script src="login.js"></script>
+    <script src="playlists.js"></script>
 </body>
 </html>
