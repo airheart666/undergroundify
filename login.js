@@ -14,7 +14,9 @@ const SCOPES = [
     'playlist-modify-public',
     'user-follow-read',
     'user-top-read',
-    'user-library-read'
+    'user-library-read',
+    'playlist-modify-private',
+    'playlist-modify-public'
 ];
 
 // Start the PKCE + Authorization Code flow
