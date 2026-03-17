@@ -27,7 +27,13 @@ const PLAYLIST_ID_KEY = 'undergroundify_playlist_id';
 
 // ─── Main Entry Point ────────────────────────────────────────────────────────
 
-async function discoverUnderground(token, { threshold = 3, timeRange = 'medium_term', playlistMode = 'create' } = {}) {
+async function discoverUnderground(token, {
+    threshold    = 3,
+    timeRange    = 'medium_term',
+    playlistMode = 'create',
+    seedGenres   = [],   // explicit genre strings selected by user
+    seedArtists  = [],   // explicit artist objects selected by user
+} = {}) {
     // Step 1: Sample user taste
     showStatus('Sampling your taste...');
     const [topArtists, topTracks] = await Promise.all([
@@ -35,46 +41,69 @@ async function discoverUnderground(token, { threshold = 3, timeRange = 'medium_t
         fetchTopTracks(token, 50, timeRange),
     ]);
 
-    // Step 2: Derive genres — all of them (for relevance filtering) + top 5 (for slots)
-    const genres = await deriveTopGenres(token, topArtists, topTracks);
-    const top5Genres = genres.slice(0, 5);
+    // Step 2: Derive ALL genres from listening history (needed for relevance filtering
+    //         even when manual seeds are provided).
+    const allGenres = await deriveTopGenres(token, topArtists, topTracks);
+    const userGenreSet = new Set(allGenres.map(g => g.genre));
 
-    if (top5Genres.length === 0) {
-        throw new Error('Could not determine your top genres. Try listening to more music on Spotify first.');
+    // Step 3: Determine which genres to search.
+    //   Priority: explicit genre seeds > genres derived from seed artists > auto top 5
+    let genresToSearch;
+    if (seedGenres.length > 0) {
+        genresToSearch = seedGenres.map(g => ({ genre: g, count: 1 }));
+    } else if (seedArtists.length > 0) {
+        genresToSearch = deriveGenresFromArtists(seedArtists).slice(0, 5);
+        if (genresToSearch.length === 0) genresToSearch = allGenres.slice(0, 5); // fallback
+    } else {
+        genresToSearch = allGenres.slice(0, 5);
     }
 
-    // Full set of genre names from the user's listening history, used to filter
-    // search candidates by genre relevance and suppress regional noise.
-    const userGenreSet = new Set(genres.map(g => g.genre));
+    if (genresToSearch.length === 0) {
+        throw new Error('Could not determine genres to search. Try selecting seeds or listening to more music on Spotify.');
+    }
 
-    // Step 3: Build exclusion set (artists the user already knows)
+    // Step 4: Build exclusion set (artists the user already knows).
+    //         Seed artists are excluded too — we know them by definition.
     showStatus('Building exclusion list...');
     const exclusionSet = await buildExclusionSet(token, topArtists);
+    seedArtists.forEach(a => exclusionSet.add(a.id));
 
-    // Step 4: Distribute 15 slots across top 5 genres, weighted by genre frequency
-    const slotMap = distributeSlots(top5Genres, 15);
+    // Step 5: Distribute 15 slots across genres, weighted by frequency.
+    const slotMap = distributeSlots(genresToSearch, 15);
 
-    // Step 5: Search for underground artists per genre using keyword search +
-    //         manual popularity filtering (Spotify's /v1/recommendations and
-    //         /v1/recommendations/available-genre-seeds are both deprecated 404).
+    // Step 6: Search for underground artists per genre.
     showStatus('Searching for underground artists...');
     const window = POPULARITY_WINDOWS[threshold];
-    const artistsByGenre = await findUndergroundArtists(token, top5Genres, slotMap, exclusionSet, window, userGenreSet);
+    const artistsByGenre = await findUndergroundArtists(token, genresToSearch, slotMap, exclusionSet, window, userGenreSet);
 
-    // Step 6: Fetch #1 top track per artist, grouped by genre
+    // Step 7: Fetch #1 top track per artist, grouped by genre
     showStatus('Fetching top tracks...');
     const tracks = await fetchTopTrackPerArtist(token, artistsByGenre, window.max);
 
     if (tracks.length === 0) {
-        throw new Error('No underground tracks found. Try adjusting your threshold or time range.');
+        throw new Error('No underground tracks found. Try adjusting your threshold, time range, or seeds.');
     }
 
-    // Step 7: Save or update playlist
+    // Step 8: Save or update playlist
     showStatus('Saving playlist...');
     const playlistId = await saveUndergroundPlaylist(token, tracks, playlistMode);
 
     showStatus(`Done! Added ${tracks.length} tracks to your Undergroundify playlist.`);
-    return { tracks, playlistId, genres: top5Genres };
+    return { tracks, playlistId, genres: genresToSearch };
+}
+
+// Derive genre frequency counts from a specific set of artist objects.
+// Used when the user selects artist seeds — their genres become the search pool.
+function deriveGenresFromArtists(artists) {
+    const counts = new Map();
+    for (const artist of artists) {
+        for (const g of artist.genres || []) {
+            counts.set(g, (counts.get(g) || 0) + 1);
+        }
+    }
+    return Array.from(counts.entries())
+        .map(([genre, count]) => ({ genre, count }))
+        .sort((a, b) => b.count - a.count);
 }
 
 // ─── Genre Derivation ────────────────────────────────────────────────────────

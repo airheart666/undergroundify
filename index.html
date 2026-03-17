@@ -7,63 +7,87 @@
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div id="login-container">
-        <button id="login-button">Log in with Spotify</button>
-        <button id="logout-button">Log out</button>
-        <button id="load-playlists-button">Load my playlists</button>
-        <button id="create-from-top-button">Create playlist from my top tracks</button>
-        <button id="show-genres-button">Show my top genres</button>
-        <div id="status" aria-live="polite" style="margin-top:10px;"></div>
+    <div id="app">
 
-        <!-- ── Undergroundify ── -->
-        <section id="undergroundify-section" style="margin-top:24px;">
-            <h2>Undergroundify</h2>
+        <header>
+            <h1 class="logo">Undergroundify</h1>
+            <div id="auth-bar">
+                <span id="greeting"></span>
+                <button id="login-btn" class="btn btn-spotify">Log in with Spotify</button>
+                <button id="logout-btn" class="btn btn-ghost" hidden>Log out</button>
+            </div>
+        </header>
 
-            <div style="margin-bottom:12px;">
-                <label for="threshold-input">
-                    Underground depth: <strong id="threshold-label">Underground</strong>
-                </label>
-                <br>
-                <input
-                    type="range"
-                    id="threshold-input"
-                    min="1" max="5" value="3" step="1"
-                    style="width:220px;"
-                >
-                <div style="display:flex;justify-content:space-between;width:220px;font-size:0.75em;color:#666;">
+        <main id="main-app" hidden>
+
+            <!-- Underground depth -->
+            <section class="card">
+                <div class="section-label">Underground depth</div>
+                <div class="threshold-display" id="threshold-label">Underground</div>
+                <input type="range" id="threshold-input" min="1" max="5" value="3" class="slider">
+                <div class="range-labels">
                     <span>Surface</span>
                     <span>Hidden</span>
                 </div>
-            </div>
+            </section>
 
-            <div style="margin-bottom:12px;">
-                <label>Base taste on:</label><br>
-                <label style="margin-right:12px;">
-                    <input type="radio" name="time-range" value="short_term"> Last month
-                </label>
-                <label style="margin-right:12px;">
-                    <input type="radio" name="time-range" value="medium_term" checked> Last 6 months
-                </label>
-                <label>
-                    <input type="radio" name="time-range" value="long_term"> All time
-                </label>
-            </div>
+            <!-- Time range -->
+            <section class="card">
+                <div class="section-label">Base taste on</div>
+                <div class="radio-group" id="time-range-group">
+                    <label class="radio-pill">
+                        <input type="radio" name="time-range" value="short_term">
+                        <span>Last month</span>
+                    </label>
+                    <label class="radio-pill">
+                        <input type="radio" name="time-range" value="medium_term" checked>
+                        <span>Last 6 months</span>
+                    </label>
+                    <label class="radio-pill">
+                        <input type="radio" name="time-range" value="long_term">
+                        <span>All time</span>
+                    </label>
+                </div>
+            </section>
 
-            <div id="update-toggle-container" style="display:none;margin-bottom:12px;">
-                <label>
+            <!-- Seeds -->
+            <section class="card" id="seeds-section">
+                <div class="seeds-header">
+                    <div>
+                        <div class="section-label">Seeds</div>
+                        <div class="section-hint">Leave empty to auto-detect from your taste</div>
+                    </div>
+                    <button id="clear-seeds-btn" class="btn btn-ghost btn-sm" hidden>Clear</button>
+                </div>
+
+                <div class="seed-group">
+                    <span class="seed-group-label">Genres</span>
+                    <div id="genre-pills" class="pills-row">
+                        <span class="loading-text">Loading…</span>
+                    </div>
+                </div>
+
+                <div class="seed-group">
+                    <span class="seed-group-label">Artists</span>
+                    <div id="artist-pills" class="pills-row">
+                        <span class="loading-text">Loading…</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Update toggle — only shown when an existing playlist is found -->
+            <div id="update-toggle-container" class="card toggle-card" hidden>
+                <label class="toggle-label">
                     <input type="checkbox" id="update-toggle">
-                    Update my existing Undergroundify playlist
+                    <span>Update my existing Undergroundify playlist</span>
                 </label>
             </div>
 
-            <button id="undergroundify-button">Undergroundify me</button>
-        </section>
-        <!-- ── /Undergroundify ── -->
+            <button id="undergroundify-btn" class="btn btn-cta">Undergroundify me</button>
 
-        <section id="playlists-section" style="margin-top:16px;">
-            <h2 id="playlists-title" style="display:none;">Your Playlists</h2>
-            <div id="playlists-container"></div>
-        </section>
+            <div id="status" aria-live="polite"></div>
+
+        </main>
     </div>
 
     <script src="spotify-api.js"></script>
@@ -72,32 +96,159 @@
     <script src="genres.js"></script>
     <script src="discovery.js"></script>
     <script>
-        // ── Threshold slider label ──────────────────────────────────────────
+        // ── State ─────────────────────────────────────────────────────────────
+        const selectedGenreSeeds = new Set();
+        const selectedArtistSeeds = new Map(); // id → artist object
+        const artistsCache = {};               // keyed by timeRange
+
+        // ── Threshold slider ──────────────────────────────────────────────────
         const thresholdInput = document.getElementById('threshold-input');
         const thresholdLabel = document.getElementById('threshold-label');
-        const labels = { 1: 'Surface', 2: 'Indie', 3: 'Underground', 4: 'Deep Cut', 5: 'Hidden' };
+        const LABELS = { 1: 'Surface', 2: 'Indie', 3: 'Underground', 4: 'Deep Cut', 5: 'Hidden' };
 
         thresholdInput.addEventListener('input', () => {
-            thresholdLabel.textContent = labels[thresholdInput.value];
+            thresholdLabel.textContent = LABELS[thresholdInput.value];
         });
 
-        // ── Undergroundify button ──────────────────────────────────────────
-        document.getElementById('undergroundify-button').addEventListener('click', async () => {
+        // ── Time range → reload seeds ─────────────────────────────────────────
+        document.getElementById('time-range-group').addEventListener('change', () => {
+            const token = localStorage.getItem('spotify_access_token');
+            if (token) loadSeeds(token);
+        });
+
+        // ── Clear seeds ───────────────────────────────────────────────────────
+        document.getElementById('clear-seeds-btn').addEventListener('click', () => {
+            selectedGenreSeeds.clear();
+            selectedArtistSeeds.clear();
+            document.querySelectorAll('.pill.selected').forEach(p => p.classList.remove('selected'));
+            syncClearBtn();
+        });
+
+        function syncClearBtn() {
+            const hasSeeds = selectedGenreSeeds.size > 0 || selectedArtistSeeds.size > 0;
+            document.getElementById('clear-seeds-btn').hidden = !hasSeeds;
+        }
+
+        // ── Seeds loading ─────────────────────────────────────────────────────
+        async function loadSeeds(token) {
+            const timeRange = document.querySelector('input[name="time-range"]:checked').value;
+
+            // Clear selections whenever seeds reload (time range changed)
+            selectedGenreSeeds.clear();
+            selectedArtistSeeds.clear();
+            syncClearBtn();
+
+            if (!artistsCache[timeRange]) {
+                document.getElementById('genre-pills').innerHTML  = '<span class="loading-text">Loading…</span>';
+                document.getElementById('artist-pills').innerHTML = '<span class="loading-text">Loading…</span>';
+                artistsCache[timeRange] = await fetchTopArtists(token, 50, timeRange);
+            }
+
+            const artists = artistsCache[timeRange];
+
+            // Derive top 15 genres by frequency
+            const genreCounts = {};
+            artists.forEach(a => (a.genres || []).forEach(g => {
+                genreCounts[g] = (genreCounts[g] || 0) + 1;
+            }));
+            const topGenres = Object.entries(genreCounts)
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 15)
+                .map(([g]) => g);
+
+            renderGenrePills(topGenres);
+            renderArtistPills(artists.slice(0, 15));
+        }
+
+        function renderGenrePills(genres) {
+            const container = document.getElementById('genre-pills');
+            container.innerHTML = '';
+            genres.forEach(genre => {
+                const btn = makePill(genre, () => {
+                    if (btn.classList.contains('selected')) {
+                        btn.classList.remove('selected');
+                        selectedGenreSeeds.delete(genre);
+                    } else {
+                        // Cap genre seeds at 5 (algorithm max)
+                        if (selectedGenreSeeds.size >= 5) return;
+                        btn.classList.add('selected');
+                        selectedGenreSeeds.add(genre);
+                    }
+                    syncClearBtn();
+                });
+                container.appendChild(btn);
+            });
+        }
+
+        function renderArtistPills(artists) {
+            const container = document.getElementById('artist-pills');
+            container.innerHTML = '';
+            artists.forEach(artist => {
+                const btn = makePill(artist.name, () => {
+                    if (btn.classList.contains('selected')) {
+                        btn.classList.remove('selected');
+                        selectedArtistSeeds.delete(artist.id);
+                    } else {
+                        btn.classList.add('selected');
+                        selectedArtistSeeds.set(artist.id, artist);
+                    }
+                    syncClearBtn();
+                });
+                container.appendChild(btn);
+            });
+        }
+
+        function makePill(label, onClick) {
+            const btn = document.createElement('button');
+            btn.className = 'pill';
+            btn.textContent = label;
+            btn.addEventListener('click', onClick);
+            return btn;
+        }
+
+        // ── Undergroundify ────────────────────────────────────────────────────
+        document.getElementById('undergroundify-btn').addEventListener('click', async () => {
             const token = localStorage.getItem('spotify_access_token');
             if (!token) { showStatus('You must be logged in first.', true); return; }
 
-            const threshold = parseInt(thresholdInput.value, 10);
-            const timeRange = document.querySelector('input[name="time-range"]:checked').value;
+            const threshold   = parseInt(thresholdInput.value, 10);
+            const timeRange   = document.querySelector('input[name="time-range"]:checked').value;
             const updateToggle = document.getElementById('update-toggle');
-            const playlistMode = (updateToggle && updateToggle.checked) ? 'update' : 'create';
+            const playlistMode = updateToggle?.checked ? 'update' : 'create';
+            const seedGenres  = [...selectedGenreSeeds];
+            const seedArtists = [...selectedArtistSeeds.values()];
 
+            const btn = document.getElementById('undergroundify-btn');
+            btn.disabled = true;
+            btn.textContent = 'Working…';
             try {
-                await discoverUnderground(token, { threshold, timeRange, playlistMode });
+                await discoverUnderground(token, { threshold, timeRange, playlistMode, seedGenres, seedArtists });
             } catch (e) {
                 console.error(e);
                 showStatus(e.message, true);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Undergroundify me';
             }
         });
+
+        // ── Called by login.js after successful auth ──────────────────────────
+        async function postLogin(token) {
+            document.getElementById('login-btn').hidden   = true;
+            document.getElementById('logout-btn').hidden  = false;
+            document.getElementById('main-app').hidden    = false;
+            await loadSeeds(token);
+            await initUndergroundifyUI(token);
+        }
+
+        // ── Called by login.js on logout ──────────────────────────────────────
+        function postLogout() {
+            document.getElementById('login-btn').hidden   = false;
+            document.getElementById('logout-btn').hidden  = true;
+            document.getElementById('main-app').hidden    = true;
+            document.getElementById('greeting').textContent = '';
+            document.getElementById('status').textContent  = '';
+        }
     </script>
 </body>
 </html>

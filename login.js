@@ -1,9 +1,9 @@
 // ...existing code...
-document.getElementById('login-button').addEventListener('click', function() {
+document.getElementById('login-btn').addEventListener('click', function() {
     startLogin();
 });
 
-document.getElementById('logout-button').addEventListener('click', function() {
+document.getElementById('logout-btn').addEventListener('click', function() {
     logout();
 });
 
@@ -52,7 +52,6 @@ window.addEventListener('load', async () => {
         showStatus('Exchanging code for tokens...');
         try {
             await exchangeCodeForToken(code);
-            // Clean URL to remove code param
             url.searchParams.delete('code');
             window.history.replaceState({}, document.title, url.pathname);
         } catch (e) {
@@ -60,11 +59,10 @@ window.addEventListener('load', async () => {
             showStatus('Token exchange failed: ' + e.message, true);
         }
     } else {
-        // If already have token, try to show profile
         const token = localStorage.getItem('spotify_access_token');
         if (token) {
             await fetchProfile(token);
-            await initUndergroundifyUI(token);
+            await postLogin(token);
         }
     }
 });
@@ -74,14 +72,14 @@ function logout() {
     localStorage.removeItem('spotify_refresh_token');
     localStorage.removeItem('spotify_token_expires_at');
     localStorage.removeItem('spotify_code_verifier');
-    showStatus('Logged out');
+    postLogout();
 }
 
 function showStatus(message, isError = false) {
     const el = document.getElementById('status');
     if (!el) return;
     el.textContent = message;
-    el.style.color = isError ? 'crimson' : 'black';
+    el.classList.toggle('error', isError);
 }
 
 // Exchange authorization code for tokens using PKCE
@@ -129,7 +127,7 @@ async function exchangeCodeForToken(code) {
 
     showStatus('Logged in — fetching profile...');
     await fetchProfile(data.access_token);
-    await initUndergroundifyUI(data.access_token);
+    await postLogin(data.access_token);
 }
 
 async function fetchProfile(accessToken) {
@@ -149,7 +147,8 @@ async function fetchProfile(accessToken) {
         }
 
         const profile = await res.json();
-        showStatus('Hello, ' + (profile.display_name || profile.id));
+        const greeting = document.getElementById('greeting');
+        if (greeting) greeting.textContent = profile.display_name || profile.id;
     } catch (e) {
         showStatus('Failed to fetch profile: ' + e.message, true);
     }

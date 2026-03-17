@@ -1,20 +1,5 @@
-// genres.js — derive and display top genres
+// genres.js — genre derivation utilities
 // Shared API helpers (fetchTopTracks, fetchTopArtists) live in spotify-api.js.
-
-document.getElementById('show-genres-button').addEventListener('click', async () => {
-    const token = localStorage.getItem('spotify_access_token');
-    if (!token) { showStatus('You must be logged in to view genres', true); return; }
-
-    showStatus('Calculating your top genres...');
-    try {
-        const genres = await getTopGenres(token, { trackLimit: 50, artistLimit: 50 });
-        renderTopGenres(genres.slice(0, 10));
-        showStatus('Top genres loaded.');
-    } catch (e) {
-        console.error(e);
-        showStatus('Failed to load genres: ' + e.message, true);
-    }
-});
 
 async function getTopGenres(accessToken, opts = {}) {
     const trackLimit = opts.trackLimit || 50;
@@ -62,32 +47,3 @@ async function getTopGenres(accessToken, opts = {}) {
         .sort((a, b) => b.count - a.count);
 }
 
-function renderTopGenres(genres) {
-    let container = document.getElementById('genres-container');
-    if (!container) {
-        const section = document.createElement('section');
-        section.id = 'genres-section';
-        section.style.marginTop = '16px';
-        section.innerHTML = `<h2 id="genres-title">Your Top Genres</h2><div id="genres-container"></div>`;
-        const playlistsSection = document.getElementById('playlists-section');
-        playlistsSection.parentNode.insertBefore(section, playlistsSection.nextSibling);
-        container = document.getElementById('genres-container');
-    }
-
-    container.innerHTML = '';
-    if (!genres || genres.length === 0) {
-        container.textContent = 'No genres found.';
-        return;
-    }
-
-    const ul = document.createElement('ul');
-    ul.style.listStyle = 'none';
-    ul.style.padding = '0';
-    for (const g of genres) {
-        const li = document.createElement('li');
-        li.style.margin = '6px 0';
-        li.textContent = `${g.genre} (${g.count})`;
-        ul.appendChild(li);
-    }
-    container.appendChild(ul);
-}
