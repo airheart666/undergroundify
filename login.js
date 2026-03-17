@@ -64,6 +64,7 @@ window.addEventListener('load', async () => {
         const token = localStorage.getItem('spotify_access_token');
         if (token) {
             await fetchProfile(token);
+            await initUndergroundifyUI(token);
         }
     }
 });
@@ -128,6 +129,7 @@ async function exchangeCodeForToken(code) {
 
     showStatus('Logged in — fetching profile...');
     await fetchProfile(data.access_token);
+    await initUndergroundifyUI(data.access_token);
 }
 
 async function fetchProfile(accessToken) {

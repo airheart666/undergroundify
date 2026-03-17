@@ -1,4 +1,5 @@
-// genres.js — derive top genres by analyzing user's top tracks and top artists
+// genres.js — derive and display top genres
+// Shared API helpers (fetchTopTracks, fetchTopArtists) live in spotify-api.js.
 
 document.getElementById('show-genres-button').addEventListener('click', async () => {
     const token = localStorage.getItem('spotify_access_token');
@@ -15,37 +16,24 @@ document.getElementById('show-genres-button').addEventListener('click', async ()
     }
 });
 
-// Get top genres by combining genres from top tracks and top artists
-// Approach:
-// 1. Fetch user's top tracks (gives track artists)
-// 2. Fetch user's top artists
-// 3. Collect unique artist IDs from both sources, fetch artist objects (batching up to 50)
-// 4. Aggregate genres, count occurrences, and return sorted array of { genre, count }
-
 async function getTopGenres(accessToken, opts = {}) {
     const trackLimit = opts.trackLimit || 50;
     const artistLimit = opts.artistLimit || 50;
 
-    // Fetch top tracks and top artists in parallel
     const [topTracks, topArtists] = await Promise.all([
         fetchTopTracks(accessToken, trackLimit),
-        fetchTopArtists(accessToken, artistLimit)
+        fetchTopArtists(accessToken, artistLimit),
     ]);
 
-    // Collect artist ids from tracks
-    const artistIds = new Set();
+    // Collect unique artist IDs from tracks and top artists
+    const artistIds = new Set(topArtists.map(a => a.id));
     for (const t of topTracks) {
-        if (t && t.artists) {
-            for (const a of t.artists) artistIds.add(a.id);
-        }
-    }
-    for (const a of topArtists) {
-        if (a && a.id) artistIds.add(a.id);
+        if (t && t.artists) t.artists.forEach(a => artistIds.add(a.id));
     }
 
+    // Batch-fetch full artist objects (needed for genre arrays)
     const ids = Array.from(artistIds);
     const allArtists = [];
-    // Spotify artists endpoint accepts up to 50 ids per request
     for (let i = 0; i < ids.length; i += 50) {
         const chunk = ids.slice(i, i + 50);
         const res = await fetch(`https://api.spotify.com/v1/artists?ids=${chunk.join(',')}`, {
@@ -59,7 +47,7 @@ async function getTopGenres(accessToken, opts = {}) {
         if (data.artists) allArtists.push(...data.artists);
     }
 
-    // Aggregate genres
+    // Count genre occurrences
     const counts = new Map();
     for (const artist of allArtists) {
         if (!artist || !artist.genres) continue;
@@ -69,39 +57,14 @@ async function getTopGenres(accessToken, opts = {}) {
         }
     }
 
-    // Convert to array and sort by count desc
-    const arr = Array.from(counts.entries()).map(([genre, count]) => ({ genre, count }));
-    arr.sort((a, b) => b.count - a.count);
-    return arr;
-}
-
-async function fetchTopTracks(accessToken, limit = 50, time_range = 'medium_term') {
-    const url = `https://api.spotify.com/v1/me/top/tracks?limit=${limit}&time_range=${time_range}`;
-    const res = await fetch(url, { headers: { Authorization: 'Bearer ' + accessToken } });
-    if (!res.ok) {
-        const text = await res.text();
-        throw new Error('Failed to fetch top tracks: ' + text);
-    }
-    const data = await res.json();
-    return data.items || [];
-}
-
-async function fetchTopArtists(accessToken, limit = 50, time_range = 'medium_term') {
-    const url = `https://api.spotify.com/v1/me/top/artists?limit=${limit}&time_range=${time_range}`;
-    const res = await fetch(url, { headers: { Authorization: 'Bearer ' + accessToken } });
-    if (!res.ok) {
-        const text = await res.text();
-        throw new Error('Failed to fetch top artists: ' + text);
-    }
-    const data = await res.json();
-    return data.items || [];
+    return Array.from(counts.entries())
+        .map(([genre, count]) => ({ genre, count }))
+        .sort((a, b) => b.count - a.count);
 }
 
 function renderTopGenres(genres) {
-    // genres: array of { genre, count }
     let container = document.getElementById('genres-container');
     if (!container) {
-        // create and insert after playlists section
         const section = document.createElement('section');
         section.id = 'genres-section';
         section.style.marginTop = '16px';
@@ -120,13 +83,11 @@ function renderTopGenres(genres) {
     const ul = document.createElement('ul');
     ul.style.listStyle = 'none';
     ul.style.padding = '0';
-
     for (const g of genres) {
         const li = document.createElement('li');
         li.style.margin = '6px 0';
         li.textContent = `${g.genre} (${g.count})`;
         ul.appendChild(li);
     }
-
     container.appendChild(ul);
 }

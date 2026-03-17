@@ -3,17 +3,62 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Spotify Playlist Creator</title>
+    <title>Undergroundify</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <div id="login-container">
         <button id="login-button">Log in with Spotify</button>
         <button id="logout-button">Log out</button>
-    <button id="load-playlists-button">Load my playlists</button>
-    <button id="create-from-top-button">Create playlist from my top tracks</button>
-    <button id="show-genres-button">Show my top genres</button>
+        <button id="load-playlists-button">Load my playlists</button>
+        <button id="create-from-top-button">Create playlist from my top tracks</button>
+        <button id="show-genres-button">Show my top genres</button>
         <div id="status" aria-live="polite" style="margin-top:10px;"></div>
+
+        <!-- ── Undergroundify ── -->
+        <section id="undergroundify-section" style="margin-top:24px;">
+            <h2>Undergroundify</h2>
+
+            <div style="margin-bottom:12px;">
+                <label for="threshold-input">
+                    Underground depth: <strong id="threshold-label">Underground</strong>
+                </label>
+                <br>
+                <input
+                    type="range"
+                    id="threshold-input"
+                    min="1" max="5" value="3" step="1"
+                    style="width:220px;"
+                >
+                <div style="display:flex;justify-content:space-between;width:220px;font-size:0.75em;color:#666;">
+                    <span>Surface</span>
+                    <span>Hidden</span>
+                </div>
+            </div>
+
+            <div style="margin-bottom:12px;">
+                <label>Base taste on:</label><br>
+                <label style="margin-right:12px;">
+                    <input type="radio" name="time-range" value="short_term"> Last month
+                </label>
+                <label style="margin-right:12px;">
+                    <input type="radio" name="time-range" value="medium_term" checked> Last 6 months
+                </label>
+                <label>
+                    <input type="radio" name="time-range" value="long_term"> All time
+                </label>
+            </div>
+
+            <div id="update-toggle-container" style="display:none;margin-bottom:12px;">
+                <label>
+                    <input type="checkbox" id="update-toggle">
+                    Update my existing Undergroundify playlist
+                </label>
+            </div>
+
+            <button id="undergroundify-button">Undergroundify me</button>
+        </section>
+        <!-- ── /Undergroundify ── -->
 
         <section id="playlists-section" style="margin-top:16px;">
             <h2 id="playlists-title" style="display:none;">Your Playlists</h2>
@@ -21,8 +66,38 @@
         </section>
     </div>
 
+    <script src="spotify-api.js"></script>
     <script src="login.js"></script>
     <script src="playlists.js"></script>
     <script src="genres.js"></script>
+    <script src="discovery.js"></script>
+    <script>
+        // ── Threshold slider label ──────────────────────────────────────────
+        const thresholdInput = document.getElementById('threshold-input');
+        const thresholdLabel = document.getElementById('threshold-label');
+        const labels = { 1: 'Surface', 2: 'Indie', 3: 'Underground', 4: 'Deep Cut', 5: 'Hidden' };
+
+        thresholdInput.addEventListener('input', () => {
+            thresholdLabel.textContent = labels[thresholdInput.value];
+        });
+
+        // ── Undergroundify button ──────────────────────────────────────────
+        document.getElementById('undergroundify-button').addEventListener('click', async () => {
+            const token = localStorage.getItem('spotify_access_token');
+            if (!token) { showStatus('You must be logged in first.', true); return; }
+
+            const threshold = parseInt(thresholdInput.value, 10);
+            const timeRange = document.querySelector('input[name="time-range"]:checked').value;
+            const updateToggle = document.getElementById('update-toggle');
+            const playlistMode = (updateToggle && updateToggle.checked) ? 'update' : 'create';
+
+            try {
+                await discoverUnderground(token, { threshold, timeRange, playlistMode });
+            } catch (e) {
+                console.error(e);
+                showStatus(e.message, true);
+            }
+        });
+    </script>
 </body>
 </html>
