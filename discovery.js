@@ -29,13 +29,17 @@ async function discoverUnderground(token, { threshold = 3, timeRange = 'medium_t
         fetchTopTracks(token, 50, timeRange),
     ]);
 
-    // Step 2: Derive top 5 genres
+    // Step 2: Derive genres — all of them (for relevance filtering) + top 5 (for slots)
     const genres = await deriveTopGenres(token, topArtists, topTracks);
     const top5Genres = genres.slice(0, 5);
 
     if (top5Genres.length === 0) {
         throw new Error('Could not determine your top genres. Try listening to more music on Spotify first.');
     }
+
+    // Full set of genre names from the user's listening history, used to filter
+    // search candidates by genre relevance and suppress regional noise.
+    const userGenreSet = new Set(genres.map(g => g.genre));
 
     // Step 3: Build exclusion set (artists the user already knows)
     showStatus('Building exclusion list...');
@@ -49,7 +53,7 @@ async function discoverUnderground(token, { threshold = 3, timeRange = 'medium_t
     //         /v1/recommendations/available-genre-seeds are both deprecated 404).
     showStatus('Searching for underground artists...');
     const window = POPULARITY_WINDOWS[threshold];
-    const artistsByGenre = await findUndergroundArtists(token, top5Genres, slotMap, exclusionSet, window);
+    const artistsByGenre = await findUndergroundArtists(token, top5Genres, slotMap, exclusionSet, window, userGenreSet);
 
     // Step 6: Fetch #1 top track per artist, grouped by genre
     showStatus('Fetching top tracks...');
@@ -176,14 +180,16 @@ function distributeSlots(genres, total) {
 // well above the 1–5 slots needed per genre.
 const SEARCH_PAGES = 6;
 
-async function findUndergroundArtists(token, genres, slotMap, exclusionSet, window) {
+async function findUndergroundArtists(token, genres, slotMap, exclusionSet, window, userGenreSet) {
     const artistsByGenre = {};
+    // Shared across all genres — prevents the same artist appearing in two genre groups.
+    const selectedIds = new Set();
 
     for (const { genre } of genres) {
         const needed = slotMap[genre] || 0;
         if (needed === 0) continue;
 
-        let candidates = await searchArtistsByGenre(token, genre, window, exclusionSet);
+        let candidates = await searchArtistsByGenre(token, genre, window, exclusionSet, userGenreSet, selectedIds);
 
         // If short, retry with ±10 expanded popularity window
         if (candidates.length < needed) {
@@ -192,21 +198,29 @@ async function findUndergroundArtists(token, genres, slotMap, exclusionSet, wind
                 max: Math.min(100, window.max + 10),
             };
             const existingIds = new Set(candidates.map(a => a.id));
-            const more = await searchArtistsByGenre(token, genre, expanded, exclusionSet);
+            const more = await searchArtistsByGenre(token, genre, expanded, exclusionSet, userGenreSet, selectedIds);
             candidates = [...candidates, ...more.filter(a => !existingIds.has(a.id))];
         }
 
         shuffle(candidates);
-        artistsByGenre[genre] = candidates.slice(0, needed);
+        const chosen = candidates.slice(0, needed);
+        chosen.forEach(a => selectedIds.add(a.id));
+        artistsByGenre[genre] = chosen;
     }
 
     return artistsByGenre;
 }
 
 // Search for artists using the genre name as a keyword query, fetch SEARCH_PAGES
-// pages of 50 results, and filter by popularity window + exclusion set.
-// Deeper pages naturally surface less popular artists.
-async function searchArtistsByGenre(token, genre, window, exclusionSet) {
+// pages of 50 results, then filter by:
+//   - popularity window
+//   - not in exclusion set (user's known artists)
+//   - not already selected for another genre slot (selectedIds)
+//   - at least one of their Spotify genre tags appears in the user's genre vocabulary
+//     (userGenreSet). This suppresses regional search bias — e.g. a Brazilian user
+//     sees Brazilian artists ranked higher, but if their genre tags don't match the
+//     user's actual taste graph, they're excluded.
+async function searchArtistsByGenre(token, genre, window, exclusionSet, userGenreSet, selectedIds) {
     const query = encodeURIComponent(genre);
     const seen = new Set();
     const candidates = [];
@@ -221,15 +235,18 @@ async function searchArtistsByGenre(token, genre, window, exclusionSet) {
 
         const data = await res.json();
         const artists = data.artists?.items || [];
-        if (artists.length === 0) break; // no more results
+        if (artists.length === 0) break;
 
         for (const artist of artists) {
             if (!artist || seen.has(artist.id)) continue;
             seen.add(artist.id);
+
             if (
                 artist.popularity >= window.min &&
                 artist.popularity <= window.max &&
-                !exclusionSet.has(artist.id)
+                !exclusionSet.has(artist.id) &&
+                !selectedIds.has(artist.id) &&
+                artistMatchesUserGenres(artist, userGenreSet)
             ) {
                 candidates.push(artist);
             }
@@ -237,6 +254,16 @@ async function searchArtistsByGenre(token, genre, window, exclusionSet) {
     }
 
     return candidates;
+}
+
+// Returns true if the artist has at least one Spotify genre tag that exists
+// in the user's genre vocabulary. Artists with no genre tags are excluded —
+// without tags we can't verify relevance, and untagged artists are often
+// too obscure or miscategorised to be a useful recommendation.
+function artistMatchesUserGenres(artist, userGenreSet) {
+    const tags = artist.genres || [];
+    if (tags.length === 0) return false;
+    return tags.some(tag => userGenreSet.has(tag));
 }
 
 // ─── Track Fetching ──────────────────────────────────────────────────────────
