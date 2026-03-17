@@ -44,10 +44,12 @@ async function discoverUnderground(token, { threshold = 3, timeRange = 'medium_t
     // Step 4: Distribute 15 slots across top 5 genres, weighted by genre frequency
     const slotMap = distributeSlots(top5Genres, 15);
 
-    // Step 5: Find underground artists per genre
+    // Step 5: Validate user genres against Spotify's allowed seed list,
+    //         then find underground artists per genre.
     showStatus('Searching for underground artists...');
     const window = POPULARITY_WINDOWS[threshold];
-    const artistsByGenre = await findUndergroundArtists(token, top5Genres, slotMap, exclusionSet, window);
+    const validSeeds = await fetchValidGenreSeeds(token);
+    const artistsByGenre = await findUndergroundArtists(token, top5Genres, slotMap, exclusionSet, window, validSeeds, topArtists);
 
     // Step 6: Fetch #1 top track per artist, grouped by genre
     showStatus('Fetching top tracks...');
@@ -162,27 +164,79 @@ function distributeSlots(genres, total) {
     return slots;
 }
 
+// ─── Genre Seed Validation ───────────────────────────────────────────────────
+
+async function fetchValidGenreSeeds(token) {
+    const res = await fetch(
+        'https://api.spotify.com/v1/recommendations/available-genre-seeds',
+        { headers: { Authorization: 'Bearer ' + token } }
+    );
+    if (!res.ok) return null; // null = skip validation, try genres as-is
+    const data = await res.json();
+    return new Set(data.genres || []);
+}
+
+// Maps a user genre string to the closest valid Spotify seed genre.
+// Strategy: normalize spaces→hyphens, then try progressively shorter substrings.
+// e.g. "modern rock" → "modern-rock" (not valid) → "rock" (valid) ✓
+//      "indie pop"   → "indie-pop" (valid) ✓
+function mapToValidSeed(genre, validSeeds) {
+    if (!validSeeds) return genre; // no seed list available, pass through
+
+    const normalized = genre.toLowerCase().replace(/\s+/g, '-');
+    if (validSeeds.has(normalized)) return normalized;
+
+    // Try stripping words from the left (e.g. "modern-rock" → "rock")
+    const parts = normalized.split('-');
+    for (let i = 1; i < parts.length; i++) {
+        const shorter = parts.slice(i).join('-');
+        if (validSeeds.has(shorter)) return shorter;
+    }
+
+    // Try stripping words from the right (e.g. "indie-pop-emo" → "indie-pop" → "indie")
+    for (let i = parts.length - 1; i >= 1; i--) {
+        const shorter = parts.slice(0, i).join('-');
+        if (validSeeds.has(shorter)) return shorter;
+    }
+
+    return null; // no mapping found
+}
+
 // ─── Artist Discovery ────────────────────────────────────────────────────────
 
-async function findUndergroundArtists(token, genres, slotMap, exclusionSet, window) {
+async function findUndergroundArtists(token, genres, slotMap, exclusionSet, window, validSeeds, topArtists) {
     const artistsByGenre = {};
+    const usedSeeds = new Set(); // prevent duplicate seed calls
 
     for (const { genre } of genres) {
         const needed = slotMap[genre] || 0;
         if (needed === 0) continue;
 
-        // Use the Recommendations API — it has native min/max_popularity filtering,
-        // unlike the Search API which sorts by relevance and skews popular.
-        let candidates = await getArtistCandidates(token, genre, window, exclusionSet);
+        const seed = mapToValidSeed(genre, validSeeds);
 
-        // If still short, retry with a ±10 expanded popularity window
+        let candidates = [];
+
+        if (seed && !usedSeeds.has(seed)) {
+            usedSeeds.add(seed);
+            candidates = await getArtistCandidatesFromGenre(token, seed, window, exclusionSet);
+
+            // If short, retry with ±10 expanded window
+            if (candidates.length < needed) {
+                const expanded = {
+                    min: Math.max(0, window.min - 10),
+                    max: Math.min(100, window.max + 10),
+                };
+                const existingIds = new Set(candidates.map(a => a.id));
+                const more = await getArtistCandidatesFromGenre(token, seed, expanded, exclusionSet);
+                candidates = [...candidates, ...more.filter(a => !existingIds.has(a.id))];
+            }
+        }
+
+        // If genre seed produced nothing, fall back to artist seeds for this slot
         if (candidates.length < needed) {
-            const expanded = {
-                min: Math.max(0, window.min - 10),
-                max: Math.min(100, window.max + 10),
-            };
+            const artistSeedIds = topArtists.slice(0, 5).map(a => a.id).join(',');
             const existingIds = new Set(candidates.map(a => a.id));
-            const more = await getArtistCandidates(token, genre, expanded, exclusionSet);
+            const more = await getArtistCandidatesFromArtists(token, artistSeedIds, window, exclusionSet);
             candidates = [...candidates, ...more.filter(a => !existingIds.has(a.id))];
         }
 
@@ -193,27 +247,39 @@ async function findUndergroundArtists(token, genres, slotMap, exclusionSet, wind
     return artistsByGenre;
 }
 
-// Calls /v1/recommendations with seed_genres + popularity bounds,
-// then extracts the primary artist from each returned track.
-// Falls back to an empty array if the genre is not a valid seed.
-async function getArtistCandidates(token, genre, window, exclusionSet) {
+// Recommendations seeded by a single genre string
+async function getArtistCandidatesFromGenre(token, seedGenre, window, exclusionSet) {
     const params = new URLSearchParams({
-        seed_genres: genre,
+        seed_genres: seedGenre,
         min_popularity: window.min,
         max_popularity: window.max,
         limit: 100,
     });
+    return fetchRecommendationArtists(token, params, exclusionSet);
+}
 
+// Recommendations seeded by artist IDs (fallback when no genre seed matches)
+async function getArtistCandidatesFromArtists(token, seedArtistIds, window, exclusionSet) {
+    const params = new URLSearchParams({
+        seed_artists: seedArtistIds,
+        min_popularity: window.min,
+        max_popularity: window.max,
+        limit: 100,
+    });
+    return fetchRecommendationArtists(token, params, exclusionSet);
+}
+
+// Shared: call /v1/recommendations, extract unique primary artists not in exclusion set
+async function fetchRecommendationArtists(token, params, exclusionSet) {
     const res = await fetch(
         `https://api.spotify.com/v1/recommendations?${params}`,
         { headers: { Authorization: 'Bearer ' + token } }
     );
-    if (!res.ok) return []; // genre may not be a valid seed — skip silently
+    if (!res.ok) return [];
 
     const data = await res.json();
     const tracks = data.tracks || [];
 
-    // Deduplicate by primary artist (index 0), skip known artists
     const seen = new Set();
     const candidates = [];
     for (const track of tracks) {
@@ -223,7 +289,6 @@ async function getArtistCandidates(token, genre, window, exclusionSet) {
             candidates.push(artist);
         }
     }
-
     return candidates;
 }
 
