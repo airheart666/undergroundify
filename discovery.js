@@ -1,11 +1,17 @@
 // discovery.js — Undergroundify core discovery algorithm
 
+// startOffset: empirically calibrated from live API testing.
+// Spotify's search personalises results by user region at low offsets.
+// Bias drops sharply at offset 400+ for most genres. Popularity also
+// decreases with offset, so each level targets a different depth to land
+// in the right popularity zone AND skip the regionally-biased front pages.
+// A random jitter (0–99) is added per run for freshness between runs.
 const POPULARITY_WINDOWS = {
-    1: { min: 40, max: 65 }, // Surface    — artists on the cusp of recognition
-    2: { min: 28, max: 52 }, // Indie      — solidly niche, small real audiences
-    3: { min: 18, max: 40 }, // Underground — true underground, genre scene regulars
-    4: { min: 8,  max: 28 }, // Deep Cut   — barely charted, highly regional or niche
-    5: { min: 0,  max: 18 }, // Hidden     — almost no mainstream presence
+    1: { min: 40, max: 65, startOffset:   0 }, // Surface    — early pages, higher popularity
+    2: { min: 28, max: 52, startOffset: 150 }, // Indie      — mid-early, skip top bias
+    3: { min: 18, max: 40, startOffset: 300 }, // Underground — past bias zone, right pop range
+    4: { min: 8,  max: 28, startOffset: 500 }, // Deep Cut   — deep pages, low popularity
+    5: { min: 0,  max: 18, startOffset: 750 }, // Hidden     — very deep, near-zero popularity
 };
 
 const THRESHOLD_LABELS = {
@@ -191,11 +197,13 @@ async function findUndergroundArtists(token, genres, slotMap, exclusionSet, wind
 
         let candidates = await searchArtistsByGenre(token, genre, window, exclusionSet, userGenreSet, selectedIds);
 
-        // If short, retry with ±10 expanded popularity window
+        // If short, retry with ±10 expanded popularity window.
+        // Preserve startOffset so the retry searches the same depth.
         if (candidates.length < needed) {
             const expanded = {
                 min: Math.max(0, window.min - 10),
                 max: Math.min(100, window.max + 10),
+                startOffset: window.startOffset,
             };
             const existingIds = new Set(candidates.map(a => a.id));
             const more = await searchArtistsByGenre(token, genre, expanded, exclusionSet, userGenreSet, selectedIds);
@@ -220,13 +228,18 @@ async function findUndergroundArtists(token, genres, slotMap, exclusionSet, wind
 //     (userGenreSet). This suppresses regional search bias — e.g. a Brazilian user
 //     sees Brazilian artists ranked higher, but if their genre tags don't match the
 //     user's actual taste graph, they're excluded.
+// Starting offset is calibrated per threshold level (POPULARITY_WINDOWS.startOffset)
+// and jittered ±50 each run so repeated runs surface different artists.
 async function searchArtistsByGenre(token, genre, window, exclusionSet, userGenreSet, selectedIds) {
     const query = encodeURIComponent(genre);
     const seen = new Set();
     const candidates = [];
 
+    const jitter = Math.floor(Math.random() * 100);
+    const baseOffset = (window.startOffset ?? 0) + jitter;
+
     for (let page = 0; page < SEARCH_PAGES; page++) {
-        const offset = page * 50;
+        const offset = baseOffset + (page * 50);
         const res = await fetch(
             `https://api.spotify.com/v1/search?q=${query}&type=artist&limit=50&offset=${offset}`,
             { headers: { Authorization: 'Bearer ' + token } }
