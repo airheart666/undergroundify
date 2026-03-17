@@ -171,9 +171,9 @@ async function findUndergroundArtists(token, genres, slotMap, exclusionSet, wind
         const needed = slotMap[genre] || 0;
         if (needed === 0) continue;
 
-        let candidates = await searchArtistsByGenre(token, genre, window);
-        candidates = candidates.filter(a => !exclusionSet.has(a.id));
-        shuffle(candidates);
+        // Use the Recommendations API — it has native min/max_popularity filtering,
+        // unlike the Search API which sorts by relevance and skews popular.
+        let candidates = await getArtistCandidates(token, genre, window, exclusionSet);
 
         // If still short, retry with a ±10 expanded popularity window
         if (candidates.length < needed) {
@@ -181,28 +181,50 @@ async function findUndergroundArtists(token, genres, slotMap, exclusionSet, wind
                 min: Math.max(0, window.min - 10),
                 max: Math.min(100, window.max + 10),
             };
-            let more = await searchArtistsByGenre(token, genre, expanded);
-            more = more.filter(a => !exclusionSet.has(a.id) && !candidates.some(c => c.id === a.id));
-            shuffle(more);
-            candidates = [...candidates, ...more];
+            const existingIds = new Set(candidates.map(a => a.id));
+            const more = await getArtistCandidates(token, genre, expanded, exclusionSet);
+            candidates = [...candidates, ...more.filter(a => !existingIds.has(a.id))];
         }
 
+        shuffle(candidates);
         artistsByGenre[genre] = candidates.slice(0, needed);
     }
 
     return artistsByGenre;
 }
 
-async function searchArtistsByGenre(token, genre, window) {
-    const query = encodeURIComponent(`genre:"${genre}"`);
+// Calls /v1/recommendations with seed_genres + popularity bounds,
+// then extracts the primary artist from each returned track.
+// Falls back to an empty array if the genre is not a valid seed.
+async function getArtistCandidates(token, genre, window, exclusionSet) {
+    const params = new URLSearchParams({
+        seed_genres: genre,
+        min_popularity: window.min,
+        max_popularity: window.max,
+        limit: 100,
+    });
+
     const res = await fetch(
-        `https://api.spotify.com/v1/search?q=${query}&type=artist&limit=50`,
+        `https://api.spotify.com/v1/recommendations?${params}`,
         { headers: { Authorization: 'Bearer ' + token } }
     );
-    if (!res.ok) return [];
+    if (!res.ok) return []; // genre may not be a valid seed — skip silently
+
     const data = await res.json();
-    const artists = (data.artists && data.artists.items) || [];
-    return artists.filter(a => a && a.popularity >= window.min && a.popularity <= window.max);
+    const tracks = data.tracks || [];
+
+    // Deduplicate by primary artist (index 0), skip known artists
+    const seen = new Set();
+    const candidates = [];
+    for (const track of tracks) {
+        const artist = track.artists[0];
+        if (artist && !seen.has(artist.id) && !exclusionSet.has(artist.id)) {
+            seen.add(artist.id);
+            candidates.push(artist);
+        }
+    }
+
+    return candidates;
 }
 
 // ─── Track Fetching ──────────────────────────────────────────────────────────
