@@ -44,12 +44,12 @@ async function discoverUnderground(token, { threshold = 3, timeRange = 'medium_t
     // Step 4: Distribute 15 slots across top 5 genres, weighted by genre frequency
     const slotMap = distributeSlots(top5Genres, 15);
 
-    // Step 5: Validate user genres against Spotify's allowed seed list,
-    //         then find underground artists per genre.
+    // Step 5: Search for underground artists per genre using keyword search +
+    //         manual popularity filtering (Spotify's /v1/recommendations and
+    //         /v1/recommendations/available-genre-seeds are both deprecated 404).
     showStatus('Searching for underground artists...');
     const window = POPULARITY_WINDOWS[threshold];
-    const validSeeds = await fetchValidGenreSeeds(token);
-    const artistsByGenre = await findUndergroundArtists(token, top5Genres, slotMap, exclusionSet, window, validSeeds, topArtists);
+    const artistsByGenre = await findUndergroundArtists(token, top5Genres, slotMap, exclusionSet, window);
 
     // Step 6: Fetch #1 top track per artist, grouped by genre
     showStatus('Fetching top tracks...');
@@ -164,79 +164,35 @@ function distributeSlots(genres, total) {
     return slots;
 }
 
-// ─── Genre Seed Validation ───────────────────────────────────────────────────
-
-async function fetchValidGenreSeeds(token) {
-    const res = await fetch(
-        'https://api.spotify.com/v1/recommendations/available-genre-seeds',
-        { headers: { Authorization: 'Bearer ' + token } }
-    );
-    if (!res.ok) return null; // null = skip validation, try genres as-is
-    const data = await res.json();
-    return new Set(data.genres || []);
-}
-
-// Maps a user genre string to the closest valid Spotify seed genre.
-// Strategy: normalize spaces→hyphens, then try progressively shorter substrings.
-// e.g. "modern rock" → "modern-rock" (not valid) → "rock" (valid) ✓
-//      "indie pop"   → "indie-pop" (valid) ✓
-function mapToValidSeed(genre, validSeeds) {
-    if (!validSeeds) return genre; // no seed list available, pass through
-
-    const normalized = genre.toLowerCase().replace(/\s+/g, '-');
-    if (validSeeds.has(normalized)) return normalized;
-
-    // Try stripping words from the left (e.g. "modern-rock" → "rock")
-    const parts = normalized.split('-');
-    for (let i = 1; i < parts.length; i++) {
-        const shorter = parts.slice(i).join('-');
-        if (validSeeds.has(shorter)) return shorter;
-    }
-
-    // Try stripping words from the right (e.g. "indie-pop-emo" → "indie-pop" → "indie")
-    for (let i = parts.length - 1; i >= 1; i--) {
-        const shorter = parts.slice(0, i).join('-');
-        if (validSeeds.has(shorter)) return shorter;
-    }
-
-    return null; // no mapping found
-}
-
 // ─── Artist Discovery ────────────────────────────────────────────────────────
+// Strategy: keyword artist search + manual popularity filtering.
+// Spotify's /v1/recommendations and /v1/artists/{id}/related-artists are both
+// deprecated (404 as of late 2024). The search API is the only reliable path.
+// Searching genre names as keywords at varied offsets surfaces progressively
+// less popular artists, which we then filter to the target popularity window.
 
-async function findUndergroundArtists(token, genres, slotMap, exclusionSet, window, validSeeds, topArtists) {
+// Pages to fetch per genre search (50 artists each = 300 total per genre).
+// Testing showed 23–167 window-matching candidates across our user's top genres,
+// well above the 1–5 slots needed per genre.
+const SEARCH_PAGES = 6;
+
+async function findUndergroundArtists(token, genres, slotMap, exclusionSet, window) {
     const artistsByGenre = {};
-    const usedSeeds = new Set(); // prevent duplicate seed calls
 
     for (const { genre } of genres) {
         const needed = slotMap[genre] || 0;
         if (needed === 0) continue;
 
-        const seed = mapToValidSeed(genre, validSeeds);
+        let candidates = await searchArtistsByGenre(token, genre, window, exclusionSet);
 
-        let candidates = [];
-
-        if (seed && !usedSeeds.has(seed)) {
-            usedSeeds.add(seed);
-            candidates = await getArtistCandidatesFromGenre(token, seed, window, exclusionSet);
-
-            // If short, retry with ±10 expanded window
-            if (candidates.length < needed) {
-                const expanded = {
-                    min: Math.max(0, window.min - 10),
-                    max: Math.min(100, window.max + 10),
-                };
-                const existingIds = new Set(candidates.map(a => a.id));
-                const more = await getArtistCandidatesFromGenre(token, seed, expanded, exclusionSet);
-                candidates = [...candidates, ...more.filter(a => !existingIds.has(a.id))];
-            }
-        }
-
-        // If genre seed produced nothing, fall back to artist seeds for this slot
+        // If short, retry with ±10 expanded popularity window
         if (candidates.length < needed) {
-            const artistSeedIds = topArtists.slice(0, 5).map(a => a.id).join(',');
+            const expanded = {
+                min: Math.max(0, window.min - 10),
+                max: Math.min(100, window.max + 10),
+            };
             const existingIds = new Set(candidates.map(a => a.id));
-            const more = await getArtistCandidatesFromArtists(token, artistSeedIds, window, exclusionSet);
+            const more = await searchArtistsByGenre(token, genre, expanded, exclusionSet);
             candidates = [...candidates, ...more.filter(a => !existingIds.has(a.id))];
         }
 
@@ -247,48 +203,39 @@ async function findUndergroundArtists(token, genres, slotMap, exclusionSet, wind
     return artistsByGenre;
 }
 
-// Recommendations seeded by a single genre string
-async function getArtistCandidatesFromGenre(token, seedGenre, window, exclusionSet) {
-    const params = new URLSearchParams({
-        seed_genres: seedGenre,
-        min_popularity: window.min,
-        max_popularity: window.max,
-        limit: 100,
-    });
-    return fetchRecommendationArtists(token, params, exclusionSet);
-}
-
-// Recommendations seeded by artist IDs (fallback when no genre seed matches)
-async function getArtistCandidatesFromArtists(token, seedArtistIds, window, exclusionSet) {
-    const params = new URLSearchParams({
-        seed_artists: seedArtistIds,
-        min_popularity: window.min,
-        max_popularity: window.max,
-        limit: 100,
-    });
-    return fetchRecommendationArtists(token, params, exclusionSet);
-}
-
-// Shared: call /v1/recommendations, extract unique primary artists not in exclusion set
-async function fetchRecommendationArtists(token, params, exclusionSet) {
-    const res = await fetch(
-        `https://api.spotify.com/v1/recommendations?${params}`,
-        { headers: { Authorization: 'Bearer ' + token } }
-    );
-    if (!res.ok) return [];
-
-    const data = await res.json();
-    const tracks = data.tracks || [];
-
+// Search for artists using the genre name as a keyword query, fetch SEARCH_PAGES
+// pages of 50 results, and filter by popularity window + exclusion set.
+// Deeper pages naturally surface less popular artists.
+async function searchArtistsByGenre(token, genre, window, exclusionSet) {
+    const query = encodeURIComponent(genre);
     const seen = new Set();
     const candidates = [];
-    for (const track of tracks) {
-        const artist = track.artists[0];
-        if (artist && !seen.has(artist.id) && !exclusionSet.has(artist.id)) {
+
+    for (let page = 0; page < SEARCH_PAGES; page++) {
+        const offset = page * 50;
+        const res = await fetch(
+            `https://api.spotify.com/v1/search?q=${query}&type=artist&limit=50&offset=${offset}`,
+            { headers: { Authorization: 'Bearer ' + token } }
+        );
+        if (!res.ok) break;
+
+        const data = await res.json();
+        const artists = data.artists?.items || [];
+        if (artists.length === 0) break; // no more results
+
+        for (const artist of artists) {
+            if (!artist || seen.has(artist.id)) continue;
             seen.add(artist.id);
-            candidates.push(artist);
+            if (
+                artist.popularity >= window.min &&
+                artist.popularity <= window.max &&
+                !exclusionSet.has(artist.id)
+            ) {
+                candidates.push(artist);
+            }
         }
     }
+
     return candidates;
 }
 
