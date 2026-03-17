@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "Python static server",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "5500"],
+      "port": 5500
+    },
+    {
+      "name": "node serve",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["C:\\Users\\Matheus.DeSouza\\OneDrive - Jalasoft\\Documentos\\github\\Undergroundify\\undergroundify\\.claude\\worktrees\\gallant-pascal\\serve.js"],
+      "port": 3000,
+      "autoPort": true
+    }
+  ]
+}
